@@ -233,7 +233,9 @@ mod tests {
 
     #[test]
     fn reqwest_error_classification() {
-        // 拒连（本机未监听端口）→ ConnectFailed 家族
+        // 拒连（本机未监听端口）→ 传输类可辨识错误。
+        // 平台差异（Windows CI 实测）：拒连的 RST 可能不快于首包超时浮出，
+        // 此时按首包超时分类（HeaderTimeout 亦属传输族）；Unix 上为连接类。
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -249,7 +251,7 @@ mod tests {
                     &format!("http://127.0.0.1:{port}/x"),
                     &[],
                     "{}",
-                    Duration::from_millis(500),
+                    Duration::from_secs(2),
                 )
                 .await
                 .unwrap_err();
@@ -259,8 +261,9 @@ mod tests {
                     UpstreamError::ConnectFailed
                         | UpstreamError::ConnectTimeout
                         | UpstreamError::DnsFailure
+                        | UpstreamError::HeaderTimeout
                 ),
-                "拒连应归连接类: {err:?}"
+                "拒连应归传输类（连接/超时族）: {err:?}"
             );
             assert!(err.is_transport());
         });
