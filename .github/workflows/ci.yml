@@ -43,10 +43,11 @@ jobs:
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --lib
 
       - name: Dependency manifests
+        working-directory: src-tauri
         run: |
-          npm audit --omit=dev --audit-level=high
+          npm audit --omit=dev --audit-level=high --prefix ..
           cargo install cargo-audit --locked
-          cargo audit --manifest-path src-tauri/Cargo.toml
+          cargo audit
 
   check-portability:
     name: cargo test (${{ matrix.os }})
