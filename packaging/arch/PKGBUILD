@@ -1,0 +1,67 @@
+# Maintainer: emoeem
+#
+# Z·SWITCH Arch Linux 包（CI 构建变体）。
+#   与本地 pkgbuild 仓库的本地源快照制同构；差异仅在 source 来源：
+#   CI 用 `git archive HEAD` 生成源码快照（提交状态即源），并自动回填 sha256。
+#   交付形态：原生二进制（tauri build --no-bundle），与 gtk3/webkit2gtk 解耦。
+#   构建隔离：npm/cargo 缓存全部收进 $srcdir，不写 $HOME。
+#
+# pkgver 必须与 package.json / src-tauri/Cargo.toml / src-tauri/tauri.conf.json
+# 三处版本号一致（CI 里有断言）。
+
+pkgname=zcode-switch
+pkgver=1.7.3
+pkgrel=1
+pkgdesc='ZCode multi-account switcher with a built-in local aggregate API gateway (Tauri 2)'
+arch=('x86_64')
+url='https://github.com/emoeem/zcode-switch'
+license=('MIT')
+depends=('gtk3' 'webkit2gtk-4.1' 'libayatana-appindicator')
+makedepends=('nodejs' 'npm' 'rust' 'git')
+options=('!strip' '!emptydirs')
+source=("zcode-switch-${pkgver}.tar.gz")
+sha256sums=('0000000000000000000000000000000000000000000000000000000000000000')  # CI 回填
+
+prepare() {
+    cd "${srcdir}/${pkgname}-${pkgver}"
+    # 前端产物（tauri beforeBuildCommand 之外显式执行，便于失败定位）
+    npm ci --no-audit --no-fund --registry=https://registry.npmmirror.com/
+}
+
+build() {
+    cd "${srcdir}/${pkgname}-${pkgver}"
+
+    # makepkg 环境下 thin-LTO 链接会把 ring 的 Rust codegen 拉进最终二进制
+    # （rust-lld 报 undefined symbol ring_core_*，实机复现），本地 GUI 工具 LTO
+    # 收益可忽略，关掉走标准链接路径；同时清空 makepkg 注入的 C/CXX/LDFLAGS。
+    export CARGO_PROFILE_RELEASE_LTO=off
+    export CFLAGS="" CXXFLAGS="" CPPFLAGS="" LDFLAGS=""
+
+    # 系统级 rust（pacman）无 RUSTUP_HOME 依赖；rustup 用户则先取再隔离 HOME。
+    export RUSTUP_HOME="${RUSTUP_HOME:-${HOME}/.rustup}"
+
+    # node/cargo 缓存与 HOME 全部隔离进 $srcdir
+    export HOME="${srcdir}/build-home"
+    export npm_config_cache="${srcdir}/npm-cache"
+    export CARGO_HOME="${srcdir}/cargo-home"
+    mkdir -p "$HOME" "$npm_config_cache" "$CARGO_HOME"
+
+    npm run tauri build -- --no-bundle
+}
+
+package() {
+    cd "${srcdir}/${pkgname}-${pkgver}"
+
+    # 主程序（release profile 已 strip="symbols"，故本包 !strip）
+    install -Dm755 src-tauri/target/release/zcode-switch \
+        "${pkgdir}/usr/bin/${pkgname}"
+
+    # 桌面入口与图标
+    install -Dm644 "${startdir}/zcode-switch.desktop" \
+        "${pkgdir}/usr/share/applications/${pkgname}.desktop"
+    install -Dm644 src-tauri/icons/icon.png \
+        "${pkgdir}/usr/share/icons/hicolor/512x512/apps/${pkgname}.png"
+
+    install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+    install -Dm644 README.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+}

@@ -1,0 +1,192 @@
+name: Build
+
+# 四平台产物构建（不依赖 tag，push/手动即跑）：
+#   Linux  : deb + AppImage（x64）
+#   Windows: NSIS 安装包 + 便携版 exe（x64）
+#   macOS  : dmg（aarch64 + x86_64）
+#   Arch   : pkg.tar.zst（archlinux 容器内 makepkg，packaging/arch/PKGBUILD）
+# 产物统一上传为 workflow artifacts，SHA256SUMS 一并打包。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  linux-deb-appimage:
+    name: Linux (deb + AppImage, x64)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libfuse2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Frontend build + i18n check
+        run: |
+          npm ci
+          npm run build
+          npm run check:i18n
+
+      - name: Tauri build (deb, AppImage)
+        run: npm run tauri build -- --bundles deb,appimage
+
+      - name: Collect artifacts + checksums
+        shell: bash
+        run: |
+          mkdir -p dist-pkg
+          find src-tauri/target/release/bundle -type f \( -name '*.deb' -o -name '*.AppImage' \) -exec cp {} dist-pkg/ \;
+          (cd dist-pkg && sha256sum ./* | sed 's| \./| |' > SHA256SUMS.txt)
+          ls -la dist-pkg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-deb-appimage-x64
+          path: dist-pkg/
+          if-no-files-found: error
+
+  windows:
+    name: Windows (NSIS + portable, x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Frontend build + i18n check
+        run: |
+          npm ci
+          npm run build
+          npm run check:i18n
+
+      - name: Tauri build (NSIS)
+        run: npm run tauri build -- --bundles nsis
+
+      - name: Collect artifacts + checksums
+        shell: bash
+        run: |
+          VER=$(node -p "require('./package.json').version")
+          mkdir -p dist-pkg
+          find src-tauri/target/release/bundle/nsis -type f -name '*.exe' -exec cp {} dist-pkg/ \;
+          cp src-tauri/target/release/zcode-switch.exe "dist-pkg/zcode-switch_${VER}_portable.exe"
+          (cd dist-pkg && sha256sum ./* | sed 's| \./| |' > SHA256SUMS.txt)
+          ls -la dist-pkg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-nsis-x64
+          path: dist-pkg/
+          if-no-files-found: error
+
+  macos:
+    name: macOS (${{ matrix.target }})
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+          - target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Frontend build + i18n check
+        run: |
+          npm ci
+          npm run build
+          npm run check:i18n
+
+      - name: Tauri build (dmg)
+        run: npm run tauri build -- --bundles dmg --target ${{ matrix.target }}
+
+      - name: Collect artifacts + checksums
+        shell: bash
+        run: |
+          mkdir -p dist-pkg
+          find src-tauri/target/${{ matrix.target }}/release/bundle -type f -name '*.dmg' -exec cp {} dist-pkg/ \;
+          (cd dist-pkg && sha256sum ./* | sed 's| \./| |' > SHA256SUMS.txt)
+          ls -la dist-pkg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.target }}
+          path: dist-pkg/
+          if-no-files-found: error
+
+  arch:
+    name: Arch Linux (pkg.tar.zst, x64)
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+    steps:
+      - name: Bootstrap toolchain
+        run: |
+          pacman -Syu --noconfirm git nodejs npm rust gtk3 webkit2gtk-4.1 libayatana-appindicator librsvg pkgconf
+
+      - uses: actions/checkout@v4
+
+      - name: Assert version consistency
+        run: |
+          NPM_VER=$(node -p "require('./package.json').version")
+          TAURI_VER=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          PKG_VER=$(grep -oP '^pkgver=\K.*' packaging/arch/PKGBUILD)
+          test "$NPM_VER" = "$TAURI_VER" && test "$NPM_VER" = "$PKG_VER"
+          echo "VER=$NPM_VER" >> "$GITHUB_ENV"
+
+      - name: makepkg
+        shell: bash
+        run: |
+          # makepkg 禁止 root 运行：专用构建用户
+          useradd -m builder
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git archive --format=tar.gz --prefix="zcode-switch-${VER}/" -o packaging/arch/zcode-switch-${VER}.tar.gz HEAD
+          # 回填源码快照 sha256
+          SUM=$(sha256sum "packaging/arch/zcode-switch-${VER}.tar.gz" | cut -d' ' -f1)
+          sed -i "s/^sha256sums=.*/sha256sums=('${SUM}')/" packaging/arch/PKGBUILD
+          mkdir -p out
+          chown -R builder:builder .
+          su builder -c "cd packaging/arch && makepkg -f --noconfirm"
+          cp packaging/arch/*.pkg.tar.zst out/
+          (cd out && sha256sum ./* | sed 's| \./| |' > SHA256SUMS.txt)
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch-pkg-x64
+          path: out/
+          if-no-files-found: error
