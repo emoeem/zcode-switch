@@ -52,9 +52,8 @@ pub const CONCURRENCY_WAIT_BASE: u64 = 3;
 pub const CONCURRENCY_WAIT_MAX: u64 = 30;
 pub const CONCURRENCY_GIVEUP_AFTER: u32 = 2;
 pub const RATE_LIMIT_COOLDOWN: i64 = 60;
-pub const RETRY_5XX_TIMES: u32 = 3;
+/// 上游 5xx：换号短退避（RETRY_5XX_TIMES/COOLING_5XX 死常量已删，见 BASELINE GW-07）
 pub const RETRY_5XX_WAIT: u64 = 5;
-pub const COOLING_5XX: i64 = 300;
 pub const CONNECT_FAIL_COOLDOWN: i64 = 60;
 /// 风控指数退避：min(900 * 2^(n-1), 86400)，4 次 → DISABLED，7 天衰减
 pub const RISK_COOLDOWN_BASE: i64 = 900;
@@ -189,6 +188,73 @@ pub fn risk_cooldown_secs(strikes: u32) -> i64 {
     secs.min(RISK_COOLDOWN_MAX)
 }
 
+/// 定量无额度短语判定（流式 error 事件 message 的业务归类用，GW-09 修复面）
+pub fn message_is_exhaust(msg: &str) -> bool {
+    !msg.is_empty() && has_keyword(msg, EXHAUST_KEYWORDS) && !has_keyword(msg, RISK_MARKERS)
+}
+
+/// 客户端最终失败出口的错误类别（GW-08 修复面：不再一律 429）。
+/// HTTP 状态映射由 `failure_status` 表驱动锁定（任务书 M4.4）。
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClientFailure {
+    /// 客户端输入无效
+    BadRequest,
+    /// 网关鉴权失败（沿用现有 403 语义）
+    Auth,
+    /// 客户端/账号限流（附 Retry-After）
+    RateLimited { retry_after: u64 },
+    /// 无可用账号（全池冷却/耗尽/无效/满载/无通道）
+    NoAccount { msg: String },
+    /// 全局过载（许可不足，快速拒绝）
+    Overloaded,
+    /// 出口级暂停（edge block，IP 级保护，账号不惩罚）
+    EgressHold { retry_after: u64 },
+    /// 上游连接/协议错误
+    UpstreamBadGateway { msg: String },
+    /// 上游超时（首包/整体 deadline）
+    UpstreamTimeout,
+    /// 网关内部错误
+    Internal { msg: String },
+}
+
+pub fn failure_status(f: &ClientFailure) -> u16 {
+    match f {
+        ClientFailure::BadRequest => 400,
+        ClientFailure::Auth => 403,
+        ClientFailure::RateLimited { .. } => 429,
+        ClientFailure::NoAccount { .. } => 503,
+        ClientFailure::Overloaded => 503,
+        ClientFailure::EgressHold { .. } => 503,
+        ClientFailure::UpstreamBadGateway { .. } => 502,
+        ClientFailure::UpstreamTimeout => 504,
+        ClientFailure::Internal { .. } => 500,
+    }
+}
+
+pub fn failure_retry_after(f: &ClientFailure) -> Option<u64> {
+    match f {
+        ClientFailure::RateLimited { retry_after } | ClientFailure::EgressHold { retry_after } => {
+            Some(*retry_after)
+        }
+        ClientFailure::Overloaded => Some(5),
+        _ => None,
+    }
+}
+
+pub fn failure_msg(f: &ClientFailure) -> String {
+    match f {
+        ClientFailure::BadRequest => "请求参数无效".into(),
+        ClientFailure::Auth => "无效的访问密钥（gateway key）".into(),
+        ClientFailure::RateLimited { .. } => "限流中，请稍后重试".into(),
+        ClientFailure::NoAccount { msg } => msg.clone(),
+        ClientFailure::Overloaded => "全局并发已达上限，请稍后重试".into(),
+        ClientFailure::EgressHold { .. } => "上游边缘封禁暂停中，请稍后重试".into(),
+        ClientFailure::UpstreamBadGateway { msg } => format!("上游错误: {msg}"),
+        ClientFailure::UpstreamTimeout => "上游响应超时".into(),
+        ClientFailure::Internal { msg } => format!("网关内部错误: {msg}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,5 +361,43 @@ mod tests {
         assert_eq!(risk_cooldown_secs(2), 1800);
         assert_eq!(risk_cooldown_secs(3), 3600);
         assert_eq!(risk_cooldown_secs(8), RISK_COOLDOWN_MAX);
+    }
+
+    /// GW-08 修复面：最终失败出口状态码表驱动锁定（任务书 M4.4）
+    #[test]
+    fn failure_status_table() {
+        let cases: Vec<(ClientFailure, u16)> = vec![
+            (ClientFailure::BadRequest, 400),
+            (ClientFailure::Auth, 403),
+            (ClientFailure::RateLimited { retry_after: 30 }, 429),
+            (ClientFailure::NoAccount { msg: "x".into() }, 503),
+            (ClientFailure::Overloaded, 503),
+            (ClientFailure::EgressHold { retry_after: 60 }, 503),
+            (ClientFailure::UpstreamBadGateway { msg: "x".into() }, 502),
+            (ClientFailure::UpstreamTimeout, 504),
+            (ClientFailure::Internal { msg: "x".into() }, 500),
+        ];
+        for (f, want) in cases {
+            assert_eq!(failure_status(&f), want, "{f:?}");
+        }
+        // Retry-After 只在限流/出口暂停/过载出现
+        assert_eq!(
+            failure_retry_after(&ClientFailure::RateLimited { retry_after: 42 }),
+            Some(42)
+        );
+        assert_eq!(failure_retry_after(&ClientFailure::Overloaded), Some(5));
+        assert_eq!(failure_retry_after(&ClientFailure::UpstreamTimeout), None);
+    }
+
+    #[test]
+    fn exhaust_message_gate() {
+        assert!(message_is_exhaust("insufficient balance for this request"));
+        assert!(message_is_exhaust("额度已用完"));
+        assert!(!message_is_exhaust("see quota docs"), "裸 quota 词不判耗尽");
+        assert!(!message_is_exhaust(""));
+        assert!(
+            !message_is_exhaust("unusual activity with quota limit"),
+            "风控文案优先于额度短语"
+        );
     }
 }

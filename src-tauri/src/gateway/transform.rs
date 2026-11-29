@@ -415,9 +415,11 @@ pub fn truncate_chars(s: &str, n: usize) -> String {
     format!("{cut}…")
 }
 
-/// 会话稳定 session_id：uuid5(sha256(会话首条非日期 user 文本)[:32])，带 account
-/// 命名空间隔离。必须跳过注入的日期轮，否则重试/换号二次变换后指纹漂移。
-pub fn conversation_session_id(body: &Value, account_id: &str) -> Option<String> {
+/// 会话稳定 session_id：uuid5(sha256(会话首条非日期 user 文本)[:32])。
+/// Gateway 2.0（任务书 M4-13）：同一次客户端请求在所有账号/rung 重试期间
+/// session/query id 必须保持稳定，故不再按账号做命名空间隔离（换号/回退
+/// 不改变会话标识）。必须跳过注入的日期轮，否则重试/换号二次变换后指纹漂移。
+pub fn conversation_session_id(body: &Value, _account_id: &str) -> Option<String> {
     let text = extract_first_user_text(body)?;
     let mut hasher = Sha256::new();
     hasher.update(text.as_bytes());
@@ -425,7 +427,7 @@ pub fn conversation_session_id(body: &Value, account_id: &str) -> Option<String>
     Some(
         uuid::Uuid::new_v5(
             &uuid::Uuid::NAMESPACE_URL,
-            format!("zcode-switch:{account_id}:{digest}").as_bytes(),
+            format!("zcode-switch:{digest}").as_bytes(),
         )
         .to_string(),
     )
@@ -628,7 +630,8 @@ mod tests {
     }
 
     #[test]
-    fn session_id_stable_and_namespace_isolated() {
+    fn session_id_stable_across_accounts() {
+        // Gateway 2.0（任务书 M4-13）：换号/JWT→API Key 回退期间 session id 稳定
         let body = json!({ "messages": [
             { "role": "user", "content": "first question" },
             { "role": "assistant", "content": "ok" },
@@ -638,7 +641,7 @@ mod tests {
         let s2 = conversation_session_id(&body, "acc1").unwrap();
         assert_eq!(s1, s2, "同会话同 id");
         let s3 = conversation_session_id(&body, "acc2").unwrap();
-        assert_ne!(s1, s3, "跨账号命名空间隔离");
+        assert_eq!(s1, s3, "换号后 session id 稳定（M4-13）");
         // 日期注入轮不影响指纹
         let mut b2 = body.clone();
         apply_current_date_turn(&mut b2);

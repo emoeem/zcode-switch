@@ -47,7 +47,8 @@ impl SseDecoder {
 }
 
 /// 在 buf 中找事件终止（"\n\n" 或 "\r\n\r\n"），返回事件体长度（不含终止符）
-fn find_event_end(buf: &[u8]) -> Option<usize> {
+/// pub(crate)：流式首事件 priming（stream.rs）复用同一字节级边界判定
+pub(crate) fn find_event_end(buf: &[u8]) -> Option<usize> {
     let mut i = 0;
     while i < buf.len() {
         if buf[i] == b'\n' {
@@ -67,7 +68,8 @@ fn find_event_end(buf: &[u8]) -> Option<usize> {
 }
 
 /// 跳过事件终止符（\n\n 或 \r\n\r\n），残留半截终止符留给下次 feed
-fn skip_event_terminator(buf: &mut Vec<u8>) {
+/// pub(crate)：priming 复用
+pub(crate) fn skip_event_terminator(buf: &mut Vec<u8>) {
     if buf.starts_with(b"\r\n\r\n") {
         buf.drain(..4);
     } else if buf.starts_with(b"\n\n") {
@@ -76,7 +78,8 @@ fn skip_event_terminator(buf: &mut Vec<u8>) {
 }
 
 /// 解析一个成型事件块的 data 字段（多行 data 用 \n 连接；无 data 字段返回 None）
-fn parse_event_data(block: &[u8]) -> Option<String> {
+/// pub(crate)：priming 与测试共用
+pub(crate) fn parse_event_data(block: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(block);
     let mut data_lines: Vec<String> = Vec::new();
     for line in text.split('\n') {

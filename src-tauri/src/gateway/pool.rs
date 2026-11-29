@@ -112,7 +112,6 @@ pub const MAX_TOTAL_INFLIGHT: usize = 64;
 
 pub struct Pool {
     states: Mutex<HashMap<String, AccountState>>,
-    inflight: Mutex<HashMap<String, usize>>,
     cursor: AtomicUsize,
     state_file: PathBuf,
 }
@@ -121,7 +120,6 @@ impl Pool {
     pub fn new(state_file: PathBuf) -> Pool {
         let p = Pool {
             states: Mutex::new(HashMap::new()),
-            inflight: Mutex::new(HashMap::new()),
             cursor: AtomicUsize::new(0),
             state_file,
         };
@@ -162,61 +160,22 @@ impl Pool {
         Some(f(st))
     }
 
-    pub fn inflight_of(&self, id: &str) -> usize {
-        self.inflight
-            .lock()
-            .map(|g| *g.get(id).unwrap_or(&0))
-            .unwrap_or(0)
-    }
-
-    /// 全局在飞总数（P0-07 异常并发保护）
-    pub fn total_inflight(&self) -> usize {
-        self.inflight.lock().map(|g| g.values().sum()).unwrap_or(0)
-    }
-
-    /// 单账号并发槽：检查+自增必须同步完成，避免 check-then-act 竞态。
-    /// 满载返回 false（调用方跳过该号且不计入尝试预算）。
-    pub fn acquire_slot(&self, id: &str) -> bool {
-        let Ok(mut g) = self.inflight.lock() else {
-            return false;
-        };
-        let cur = g.entry(id.to_string()).or_insert(0);
-        if *cur >= ACCOUNT_CONCURRENCY {
-            return false;
-        }
-        *cur += 1;
-        true
-    }
-
-    pub fn release_slot(&self, id: &str) {
-        if let Ok(mut g) = self.inflight.lock() {
-            if let Some(v) = g.get_mut(id) {
-                *v = v.saturating_sub(1);
-                if *v == 0 {
-                    g.remove(id);
-                }
-            }
-        }
-    }
-
-    /// 等待后重新占槽；占不到返回 false（调用方换号）。
-    pub fn reacquire_slot(&self, id: &str) -> bool {
-        self.acquire_slot(id)
-    }
-
     /// 选号：亲和号优先 → 过滤（可选、不在 skip、槽位未满）→
     /// 确定性排序（在飞升序 → 额度档更富优先 → 轮询偏移）。
+    /// `inflight` 为 limiter 的账号在飞快照（缺失视为 0）。
     pub fn select(
         &self,
         ids: &[String],
         skip: &std::collections::HashSet<String>,
         pinned: Option<&str>,
+        inflight: &HashMap<String, usize>,
     ) -> Option<String> {
         let now_ms = now_ms();
+        let inf_of = |id: &str| inflight.get(id).copied().unwrap_or(0);
         if let Some(p) = pinned {
             if !skip.contains(p)
                 && self.snapshot_of(p).is_some_and(|s| s.is_selectable(now_ms))
-                && self.inflight_of(p) < ACCOUNT_CONCURRENCY
+                && inf_of(p) < ACCOUNT_CONCURRENCY
                 && ids.iter().any(|i| i == p)
             {
                 return Some(p.to_string());
@@ -231,12 +190,12 @@ impl Pool {
                     && self
                         .snapshot_of(id)
                         .is_some_and(|s| s.is_selectable(now_ms))
-                    && self.inflight_of(id) < ACCOUNT_CONCURRENCY
+                    && inf_of(id) < ACCOUNT_CONCURRENCY
             })
             .map(|(pos, id)| Cand {
                 id: (*id).clone(),
                 pos,
-                inflight: self.inflight_of(id),
+                inflight: inf_of(id),
                 remaining: self.snapshot_of(id).map(|s| s.remaining()).unwrap_or(0.0),
             })
             .collect();
@@ -286,7 +245,13 @@ impl Pool {
     }
 
     /// UI/CLI 的池视图（从未调度过的账号按默认状态渲染，不丢行）
-    pub fn view(&self, ids: &[String], names: &HashMap<String, String>) -> Vec<Value> {
+    /// `inflight` 为 limiter 快照
+    pub fn view(
+        &self,
+        ids: &[String],
+        names: &HashMap<String, String>,
+        inflight: &HashMap<String, usize>,
+    ) -> Vec<Value> {
         let now_ms = now_ms();
         ids.iter()
             .map(|id| {
@@ -304,7 +269,7 @@ impl Pool {
                     "fail_count": st.fail_count,
                     "last_used_at": st.last_used_at,
                     "last_error": st.last_error,
-                    "inflight": self.inflight_of(id),
+                    "inflight": inflight.get(id).copied().unwrap_or(0),
                 })
             })
             .collect()
@@ -337,11 +302,22 @@ mod tests {
             p.with_state(id, |st| {
                 st.quota = Some(json!({ "remaining": rem }));
             });
-            for _ in 0..*inf {
-                assert!(p.acquire_slot(id));
-            }
+            INF.with(|g| {
+                g.borrow_mut().insert(id.to_string(), *inf);
+            });
         }
         p
+    }
+
+    // 测试面：模拟 limiter 在飞快照（权威数据已移至 limiter.rs）
+    thread_local! {
+        static INF: std::cell::RefCell<HashMap<String, usize>> = std::cell::RefCell::new(HashMap::new());
+    }
+    fn inf() -> HashMap<String, usize> {
+        INF.with(|g| g.borrow().clone())
+    }
+    fn set_inf(k: &str, v: usize) {
+        INF.with(|g| g.borrow_mut().insert(k.to_string(), v));
     }
 
     fn ids(v: &[&str]) -> Vec<String> {
@@ -358,7 +334,12 @@ mod tests {
     fn select_skips_saturated_and_cooling() {
         let dir = temp_dir("a");
         let p = pool_with(&[("a", 100.0, ACCOUNT_CONCURRENCY), ("b", 10.0, 0)], &dir);
-        let got = p.select(&ids(&["a", "b"]), &std::collections::HashSet::new(), None);
+        let got = p.select(
+            &ids(&["a", "b"]),
+            &std::collections::HashSet::new(),
+            None,
+            &inf(),
+        );
         assert_eq!(got, Some("b".into()));
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -389,10 +370,20 @@ mod tests {
         let dir = temp_dir("b");
         // 100 vs 103 在 5% 容差带内 → 同档，轮询均摊；101 vs 200 → 明显更富者胜
         let p = pool_with(&[("a", 100.0, 0), ("b", 103.0, 0)], &dir);
-        let first = p.select(&ids(&["a", "b"]), &std::collections::HashSet::new(), None);
+        let first = p.select(
+            &ids(&["a", "b"]),
+            &std::collections::HashSet::new(),
+            None,
+            &inf(),
+        );
         assert!(first.is_some());
         let p2 = pool_with(&[("a", 101.0, 1), ("b", 200.0, 1)], &dir);
-        let got = p2.select(&ids(&["a", "b"]), &std::collections::HashSet::new(), None);
+        let got = p2.select(
+            &ids(&["a", "b"]),
+            &std::collections::HashSet::new(),
+            None,
+            &inf(),
+        );
         assert_eq!(got, Some("b".into()), "同负载下显著更富者优先");
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -409,6 +400,7 @@ mod tests {
             &ids(&["unknown", "zero", "rich"]),
             &std::collections::HashSet::new(),
             None,
+            &inf(),
         );
         assert_eq!(got, Some("rich".into()));
         std::fs::remove_dir_all(&dir).ok();
@@ -431,7 +423,7 @@ mod tests {
         // {a1:100} 独立档（100<101.65），{e1:0} 独立档 → 首选最富档组长 d1
         let p = pool_with(&quads, &dir);
         let first = p
-            .select(&base, &std::collections::HashSet::new(), None)
+            .select(&base, &std::collections::HashSet::new(), None, &inf())
             .unwrap();
         assert_eq!(first, "d1", "跨档时显著更富档（120）优先");
         // 随机化输入顺序，首选择必须仍是 d1（与顺序无关）
@@ -451,7 +443,7 @@ mod tests {
             }
             let p2 = pool_with(&quads, &dir);
             let got = p2
-                .select(&order, &std::collections::HashSet::new(), None)
+                .select(&order, &std::collections::HashSet::new(), None, &inf())
                 .unwrap();
             assert_eq!(got, "d1", "输入顺序无关（顺序 {:?}）", order);
         }
@@ -494,18 +486,28 @@ mod tests {
     }
 
     #[test]
-    fn total_inflight_counts_all_accounts() {
+    fn inflight_snapshot_filters_saturated() {
+        // limiter 快照口径：满载账号（inflight >= ACCOUNT_CONCURRENCY）不可选
         let dir = temp_dir("g");
         let p = Pool::new(dir.join("gw-state.json"));
-        assert_eq!(p.total_inflight(), 0);
-        assert!(p.acquire_slot("a"));
-        assert!(p.acquire_slot("a"));
-        assert!(p.acquire_slot("b"));
-        assert_eq!(p.total_inflight(), 3);
-        p.release_slot("a");
-        p.release_slot("a");
-        p.release_slot("b");
-        assert_eq!(p.total_inflight(), 0);
+        p.with_state("a", |st| st.quota = Some(json!({ "remaining": 10.0 })));
+        p.with_state("b", |st| st.quota = Some(json!({ "remaining": 10.0 })));
+        set_inf("a", ACCOUNT_CONCURRENCY);
+        let got = p.select(
+            &ids(&["a", "b"]),
+            &std::collections::HashSet::new(),
+            None,
+            &inf(),
+        );
+        assert_eq!(got, Some("b".into()), "满载账号跳过");
+        set_inf("b", ACCOUNT_CONCURRENCY);
+        let none = p.select(
+            &ids(&["a", "b"]),
+            &std::collections::HashSet::new(),
+            None,
+            &inf(),
+        );
+        assert_eq!(none, None, "全部满载时无可选");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -516,10 +518,10 @@ mod tests {
         let p = pool_with(&[("a", 100.0, 0), ("b", 100.0, 0)], &dir);
         let empty = std::collections::HashSet::new();
         let ids_v = ids(&["a", "b"]);
-        let s1 = p.select(&ids_v, &empty, None).unwrap();
-        let s2 = p.select(&ids_v, &empty, None).unwrap();
-        let s3 = p.select(&ids_v, &empty, None).unwrap();
-        let s4 = p.select(&ids_v, &empty, None).unwrap();
+        let s1 = p.select(&ids_v, &empty, None, &inf()).unwrap();
+        let s2 = p.select(&ids_v, &empty, None, &inf()).unwrap();
+        let s3 = p.select(&ids_v, &empty, None, &inf()).unwrap();
+        let s4 = p.select(&ids_v, &empty, None, &inf()).unwrap();
         assert_ne!(s1, s2, "同档应轮询");
         assert_eq!((s1 == s3, s2 == s4), (true, true), "轮询周期为 2");
         std::fs::remove_dir_all(&dir).ok();

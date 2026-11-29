@@ -29,11 +29,18 @@ fs2 = "0.4"
 ureq = { version = "2", features = ["json"] }
 sys-locale = "0.3"
 # 本地聚合网关：axum 承接入站（/v1/messages 等），tokio 承载 async；
-# 上游调用沿用同步 ureq（spawn_blocking 内跑，流式经 mpsc 泵进 axum Body）
+# 上游走共享 reqwest::Client（GatewayState 生命周期内唯一，连接池复用），
+# 流式经 bytes_stream 异步泵进 axum Body（无阻塞线程，许可随任务 RAII 归还）。
+# 不开 client 级总超时（会误杀长流）；分层超时由 gateway/timeout.rs 施加。
+# rustls TLS 与旧 ureq 默认栈对齐，避免 OpenSSL 链接；默认读环境代理，行为与 ureq 一致。
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "http2", "charset"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+bytes = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "time", "sync"] }
 # tokio mpsc Receiver → Stream（axum Body::from_stream 需要）
 tokio-stream = "0.1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.52", features = [
