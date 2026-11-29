@@ -82,6 +82,7 @@ jobs:
             - **Windows**：`*_x64-setup.exe` 安装包（推荐）／`*_portable.exe` 便携版
             - **macOS**：`*_aarch64.dmg`（Apple 芯片）／`*_x64.dmg`（Intel 芯片）
             - **Linux**：`*.deb`／`*.AppImage`
+            - **Arch Linux**：`*-x86_64.pkg.tar.zst`（`sudo pacman -U *.pkg.tar.zst` 安装）
 
             ## 未签名提示
 
@@ -125,3 +126,52 @@ jobs:
           find src-tauri/target -type f \( -name '*.dmg' -o -name '*.deb' -o -name '*.AppImage' \) \
             | xargs sha256sum | sed 's| .*/| |' > "checksums-${RUNNER_OS}-${TGT}-${GITHUB_REF_NAME}.txt"
           gh release upload "$GITHUB_REF_NAME" "checksums-${RUNNER_OS}-${TGT}-${GITHUB_REF_NAME}.txt" --clobber
+
+  arch-package:
+    name: Arch Linux package (x64)
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+    permissions:
+      contents: write
+    steps:
+      - name: Bootstrap toolchain
+        run: |
+          pacman -Syu --noconfirm git nodejs npm rust github-cli gtk3 webkit2gtk-4.1 libayatana-appindicator librsvg pkgconf
+
+      - uses: actions/checkout@v4
+
+      - name: Assert release version consistency
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          NPM_VER=$(node -p "require('./package.json').version")
+          PKG_VER=$(grep -oP '^pkgver=\K.*' packaging/arch/PKGBUILD)
+          test "$TAG" = "$NPM_VER" && test "$NPM_VER" = "$PKG_VER"
+
+      - name: makepkg
+        shell: bash
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          useradd -m builder
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git archive --format=tar.gz --prefix="zcode-switch-${VER}/" -o packaging/arch/zcode-switch-${VER}.tar.gz HEAD
+          SUM=$(sha256sum "packaging/arch/zcode-switch-${VER}.tar.gz" | cut -d' ' -f1)
+          sed -i "s/^sha256sums=.*/sha256sums=('${SUM}')/" packaging/arch/PKGBUILD
+          chown -R builder:builder .
+          su builder -c "cd packaging/arch && makepkg -f --noconfirm"
+          cp packaging/arch/*.pkg.tar.zst ./
+          sha256sum zcode-switch-*.pkg.tar.zst | sed 's| .*/| |' > "checksums-Arch-${GITHUB_REF_NAME}.txt"
+          ls -la
+
+      - name: Upload Arch package to release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # tauri-action 建出的 release 未必已就绪：轮询等待后上传
+          for i in $(seq 1 60); do
+            gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 && break
+            sleep 15
+          done
+          gh release upload "$GITHUB_REF_NAME" zcode-switch-*.pkg.tar.zst "checksums-Arch-${GITHUB_REF_NAME}.txt" --clobber --repo "$GITHUB_REPOSITORY"
