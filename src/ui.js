@@ -2,7 +2,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { ic } from "./icons.js";
 import { t, has, errCode, stripErr } from "./i18n.js";
 
-document.addEventListener("contextmenu", (e) => e.preventDefault());
+// P2-02：不再全局禁用右键/选择。仅拦非 .selectable 区域；账号名、邮箱、
+// 错误信息、API 地址等加 .selectable 后可复制。
+document.addEventListener("contextmenu", (e) => {
+  if (!e.target.closest(".selectable")) e.preventDefault();
+});
 
 document.addEventListener("keydown", (e) => {
   if (e.key === "F12") e.preventDefault();
@@ -221,4 +225,59 @@ export function openProviderModal(m) {
   document.addEventListener("keydown", onKey);
   const first = mask.querySelector(".pv-item");
   if (first) first.focus();
+}
+
+let popMenuEl = null;
+export function closeMenu() {
+  if (popMenuEl) {
+    popMenuEl.el.remove();
+    document.removeEventListener("click", popMenuEl.onDoc, true);
+    document.removeEventListener("keydown", popMenuEl.onKey, true);
+    popMenuEl.anchor?.classList?.remove("menu-open");
+    popMenuEl = null;
+  }
+}
+
+/**
+ * 轻量弹出菜单（P1-05）：外点关闭、Esc 关闭、危险项标红、禁用项置灰。
+ * items: { label, icon?, danger?, disabled?, onclick? }；"-" 为分隔线。
+ */
+export function openMenu(items, anchor) {
+  closeMenu();
+  const menu = document.createElement("div");
+  menu.className = "pop-menu";
+  menu.setAttribute("role", "menu");
+  menu.innerHTML = items.map((it, i) =>
+    it === "-"
+      ? `<div class="pop-sep" role="separator"></div>`
+      : `<button class="pop-item${it.danger ? " danger" : ""}" role="menuitem" data-i="${i}"
+          ${it.disabled ? "disabled" : ""}>
+          ${it.icon ? `<span class="pop-ic">${ic(it.icon, 15)}</span>` : ""}<span>${esc(it.label)}</span>
+        </button>`
+  ).join("");
+  document.body.appendChild(menu);
+  const r = anchor.getBoundingClientRect();
+  const mw = menu.offsetWidth, mh = menu.offsetHeight;
+  let x = Math.min(r.right - mw, window.innerWidth - mw - 8);
+  let y = r.bottom + 6;
+  if (y + mh > window.innerHeight - 8) y = Math.max(8, r.top - mh - 6);
+  menu.style.left = `${Math.max(8, x)}px`;
+  menu.style.top = `${y}px`;
+  const state = { el: menu, anchor, onDoc: null, onKey: null };
+  state.onDoc = (e) => { if (!menu.contains(e.target)) closeMenu(); };
+  state.onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); closeMenu(); } };
+  document.addEventListener("click", state.onDoc, true);
+  document.addEventListener("keydown", state.onKey, true);
+  anchor.classList?.add("menu-open");
+  popMenuEl = state;
+  menu.querySelectorAll(".pop-item").forEach((b) => {
+    b.addEventListener("click", () => {
+      const it = items[Number(b.dataset.i)];
+      closeMenu();
+      it?.onclick?.();
+    });
+  });
+  const firstBtn = menu.querySelector(".pop-item:not([disabled])");
+  firstBtn?.focus();
+  return closeMenu;
 }

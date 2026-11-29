@@ -18,7 +18,6 @@ use std::time::{Duration, Instant};
 
 /// param 有效期（上游实测约 45s，留 5s 余量）
 pub const PARAM_TTL_MS: i64 = 45_000;
-const SOLVE_TIMEOUT: Duration = Duration::from_secs(90);
 
 pub const ENV_VERIFY_PARAM: &str = "X-Aliyun-Captcha-Verify-Param";
 pub const ENV_VERIFY_REGION: &str = "X-Aliyun-Captcha-Verify-Region";
@@ -31,14 +30,23 @@ pub struct SolverConfig {
 impl SolverConfig {
     /// 设置里的路径；缺省回退本机 zcode2api 安装位置
     pub fn resolve(python: Option<&str>, script: Option<&str>) -> Option<SolverConfig> {
-        let py = python
-            .map(PathBuf::from)
-            .or_else(|| PathBuf::from("/media/emo/code/zcode2api/.venv/bin/python").exists().then_some(PathBuf::from("/media/emo/code/zcode2api/.venv/bin/python")));
-        let sc = script
-            .map(PathBuf::from)
-            .or_else(|| PathBuf::from("/media/emo/code/zcode2api/captcha_node/slidex_runner.py").exists().then_some(PathBuf::from("/media/emo/code/zcode2api/captcha_node/slidex_runner.py")));
+        let py = python.map(PathBuf::from).or_else(|| {
+            PathBuf::from("/media/emo/code/zcode2api/.venv/bin/python")
+                .exists()
+                .then_some(PathBuf::from("/media/emo/code/zcode2api/.venv/bin/python"))
+        });
+        let sc = script.map(PathBuf::from).or_else(|| {
+            PathBuf::from("/media/emo/code/zcode2api/captcha_node/slidex_runner.py")
+                .exists()
+                .then_some(PathBuf::from(
+                    "/media/emo/code/zcode2api/captcha_node/slidex_runner.py",
+                ))
+        });
         let (py, sc) = (py?, sc?);
-        (py.is_file() && sc.is_file()).then_some(SolverConfig { python: py, script: sc })
+        (py.is_file() && sc.is_file()).then_some(SolverConfig {
+            python: py,
+            script: sc,
+        })
     }
 
     pub fn is_configured(&self) -> bool {
@@ -55,11 +63,16 @@ pub struct CaptchaSolver {
 
 impl CaptchaSolver {
     pub fn new(cfg: SolverConfig) -> CaptchaSolver {
-        CaptchaSolver { cfg, cache: Mutex::new(HashMap::new()) }
+        CaptchaSolver {
+            cfg,
+            cache: Mutex::new(HashMap::new()),
+        }
     }
 
     fn cached(&self, region: &str) -> Option<String> {
-        let Ok(mut g) = self.cache.lock() else { return None };
+        let Ok(mut g) = self.cache.lock() else {
+            return None;
+        };
         g.retain(|_, (_, exp)| *exp > Instant::now());
         g.get(region).cloned().map(|(p, _)| p)
     }
@@ -94,21 +107,38 @@ impl CaptchaSolver {
             .env("ZCODE_CAPTCHA_HEADED", "1")
             .env("ZCODE_SOLVE_DEADLINE_MS", "90000")
             .stdin(std::process::Stdio::null());
-        let out = cmd
-            .output()
-            .map_err(|e| format!("求解器启动失败: {e}"))?;
+        let out = cmd.output().map_err(|e| format!("求解器启动失败: {e}"))?;
         if !out.status.success() {
             let tail = String::from_utf8_lossy(&out.stderr);
-            return Err(format!("求解器退出码 {:?}，stderr 尾部: {}", out.status.code(), last_lines(&tail, 3)));
+            return Err(format!(
+                "求解器退出码 {:?}，stderr 尾部: {}",
+                out.status.code(),
+                last_lines(&tail, 3)
+            ));
         }
         let stdout = String::from_utf8_lossy(&out.stdout);
         let param = stdout
             .lines()
-            .find_map(|l| l.strip_prefix("VERIFY_PARAM=").map(str::trim).map(String::from))
+            .find_map(|l| {
+                l.strip_prefix("VERIFY_PARAM=")
+                    .map(str::trim)
+                    .map(String::from)
+            })
             .filter(|p| !p.is_empty())
-            .ok_or_else(|| format!("求解器未产出 VERIFY_PARAM，stdout 尾部: {}", last_lines(&stdout, 3)))?;
+            .ok_or_else(|| {
+                format!(
+                    "求解器未产出 VERIFY_PARAM，stdout 尾部: {}",
+                    last_lines(&stdout, 3)
+                )
+            })?;
         if let Ok(mut g) = self.cache.lock() {
-            g.insert(region.to_string(), (param.clone(), Instant::now() + Duration::from_millis(PARAM_TTL_MS as u64)));
+            g.insert(
+                region.to_string(),
+                (
+                    param.clone(),
+                    Instant::now() + Duration::from_millis(PARAM_TTL_MS as u64),
+                ),
+            );
         }
         Ok(param)
     }
@@ -144,11 +174,10 @@ mod tests {
             script: PathBuf::from("/bin/true"),
         });
         // 直接注入缓存验证 TTL/失效语义
-        solver
-            .cache
-            .lock()
-            .unwrap()
-            .insert("sgp".into(), ("P".into(), Instant::now() + Duration::from_millis(50)));
+        solver.cache.lock().unwrap().insert(
+            "sgp".into(),
+            ("P".into(), Instant::now() + Duration::from_millis(50)),
+        );
         assert_eq!(solver.cached("sgp"), Some("P".into()));
         solver.invalidate("sgp");
         assert_eq!(solver.cached("sgp"), None);
@@ -159,7 +188,11 @@ mod tests {
         let stdout = "noise\n[2026] headed started\nVERIFY_PARAM=eyJhbGciOi.abc_123\nafter";
         let param = stdout
             .lines()
-            .find_map(|l| l.strip_prefix("VERIFY_PARAM=").map(str::trim).map(String::from))
+            .find_map(|l| {
+                l.strip_prefix("VERIFY_PARAM=")
+                    .map(str::trim)
+                    .map(String::from)
+            })
             .unwrap();
         assert_eq!(param, "eyJhbGciOi.abc_123");
     }

@@ -68,14 +68,14 @@ fn tray_menu_inner(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
                 .item(&MenuItem::with_id(
                     app,
                     "show",
-                    &i18n::tr("tray.show"),
+                    i18n::tr("tray.show"),
                     true,
                     None::<&str>,
                 )?)
                 .item(&MenuItem::with_id(
                     app,
                     "quit",
-                    &i18n::tr("tray.quit"),
+                    i18n::tr("tray.quit"),
                     true,
                     None::<&str>,
                 )?)
@@ -87,14 +87,14 @@ fn tray_menu_inner(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         .item(&MenuItem::with_id(
             app,
             "show",
-            &i18n::tr("tray.show"),
+            i18n::tr("tray.show"),
             true,
             None::<&str>,
         )?)
         .item(&MenuItem::with_id(
             app,
             "capture",
-            &i18n::tr("tray.capture"),
+            i18n::tr("tray.capture"),
             state.live_logged_in,
             None::<&str>,
         )?)
@@ -102,14 +102,14 @@ fn tray_menu_inner(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         .item(&MenuItem::with_id(
             app,
             "launch",
-            &i18n::tr("tray.launch"),
+            i18n::tr("tray.launch"),
             state.zcode_path_ok && !state.zcode_running,
             None::<&str>,
         )?)
         .item(&MenuItem::with_id(
             app,
             "kill",
-            &i18n::tr("tray.kill"),
+            i18n::tr("tray.kill"),
             state.zcode_running,
             None::<&str>,
         )?)
@@ -117,7 +117,7 @@ fn tray_menu_inner(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         .item(&MenuItem::with_id(
             app,
             "quit",
-            &i18n::tr("tray.quit"),
+            i18n::tr("tray.quit"),
             true,
             None::<&str>,
         )?);
@@ -883,7 +883,7 @@ fn persist_oauth_account(
         if dup
             .virtual_device_mid
             .as_deref()
-            .map_or(true, |m| m.trim().is_empty())
+            .is_none_or(|m| m.trim().is_empty())
         {
             dup.virtual_device_mid = Some(mid.to_string());
         }
@@ -1043,7 +1043,7 @@ fn open_captcha_window(app: &AppHandle, auto: bool) -> Result<(), String> {
     )
     .visible(false)
     .on_navigation(|url| {
-        let ok = is_app_nav(&url);
+        let ok = is_app_nav(url);
         if !ok {
             eprintln!("[zsw] 拦截 captcha 窗口外导航: {url}");
         }
@@ -1162,7 +1162,7 @@ async fn open_settings(app: AppHandle) -> Result<(), String> {
     )
     .visible(false)
     .on_navigation(|url| {
-        let ok = is_app_nav(&url);
+        let ok = is_app_nav(url);
         if !ok {
             eprintln!("[zsw] 拦截 settings 窗口外导航: {url}");
         }
@@ -1214,7 +1214,7 @@ async fn export_pick_path(app: AppHandle, id: String) -> Result<serde_json::Valu
     let picked = app
         .dialog()
         .file()
-        .add_filter(&i18n::tr("dialog.zsb"), &["zsb"])
+        .add_filter(i18n::tr("dialog.zsb"), &["zsb"])
         .set_file_name(&default_name)
         .blocking_save_file();
     let Some(fp) = picked else {
@@ -1250,7 +1250,7 @@ async fn export_all_pick_path(app: AppHandle) -> Result<serde_json::Value, Strin
     let picked = app
         .dialog()
         .file()
-        .add_filter(&i18n::tr("dialog.zsb"), &["zsb"])
+        .add_filter(i18n::tr("dialog.zsb"), &["zsb"])
         .set_file_name("zcode-accounts.zsb")
         .blocking_save_file();
     let Some(fp) = picked else {
@@ -1281,7 +1281,7 @@ async fn import_pick_files(app: AppHandle) -> Result<serde_json::Value, String> 
     let picked = app
         .dialog()
         .file()
-        .add_filter(&i18n::tr("dialog.zsb"), &["zsb"])
+        .add_filter(i18n::tr("dialog.zsb"), &["zsb"])
         .blocking_pick_files();
     let Some(files) = picked else {
         return Ok(json!({ "picked": false }));
@@ -1379,7 +1379,7 @@ async fn pick_zcode_path(app: AppHandle) -> Result<serde_json::Value, String> {
     let picked = app
         .dialog()
         .file()
-        .add_filter(&i18n::tr("dialog.exe"), &["exe"])
+        .add_filter(i18n::tr("dialog.exe"), &["exe"])
         .blocking_pick_file();
     let Some(fp) = picked else {
         return Ok(json!({ "picked": false }));
@@ -1425,7 +1425,8 @@ async fn gateway_status() -> Result<serde_json::Value, String> {
 }
 
 /// 网关设置：任一字段传 Some 才更新；`regenerate_key` 生成新随机密钥。
-/// 保存后按新配置重启网关（enabled=false 即停）。
+/// 配置应用事务化（P0-03）：先按新配置重启网关（绑定成功），成功才落盘设置
+/// 文件；失败时配置不写盘、旧服务保持，返回明确错误。
 #[tauri::command]
 async fn gateway_set(
     app: AppHandle,
@@ -1459,9 +1460,10 @@ async fn gateway_set(
     if let Some(v) = solver_script {
         settings.captcha_solver_script = Some(v.trim().to_string());
     }
-    store::save_settings(&paths, &settings)?;
+    // 事务：网关应用成功才提交设置；失败时旧服务与新文件均未动
     let cfg = gateway::config_from_settings(&settings);
-    let port = gateway::apply_config(cfg, paths).map_err(|e| format!("gateway: {e}"))?;
+    let port = gateway::apply_config(cfg, paths.clone()).map_err(|e| format!("gateway: {e}"))?;
+    store::save_settings(&paths, &settings)?;
     let _ = app.emit("state-changed", ());
     Ok(json!({
         "ok": true,
@@ -1471,8 +1473,6 @@ async fn gateway_set(
         "key": settings.gateway_key,
     }))
 }
-
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 
 /// 应用内 WebView 导航白名单：本应用页面（生产 tauri://localhost / Windows
 /// http://tauri.localhost）、dev Vite、about/data/blob。白名单外的顶层导航
@@ -1566,6 +1566,17 @@ pub fn run() {
             // data_directory 独立隔离：默认目录里持久化的 webkit 会话可能带着
             // 上次被导航走的外部页面 URL，启动即"恢复"到别站（2026-11-28 实证）。
             let main_data = app.path().app_local_data_dir()?.join("main-webview");
+            // --window-size=W,H：启动尺寸覆盖（测试多尺寸验收用；不低于最小 520×640）
+            let (w0, h0) = std::env::args()
+                .find(|a| a.starts_with("--window-size="))
+                .and_then(|a| {
+                    let wh = a.trim_start_matches("--window-size=");
+                    let mut it = wh.splitn(2, ',');
+                    let w = it.next()?.trim().parse::<f64>().ok()?;
+                    let h = it.next()?.trim().parse::<f64>().ok()?;
+                    Some((w.max(520.0), h.max(640.0)))
+                })
+                .unwrap_or((680.0, 820.0));
             tauri::WebviewWindowBuilder::new(
                 app,
                 "main",
@@ -1573,7 +1584,7 @@ pub fn run() {
             )
             .title("Z·SWITCH")
             .data_directory(main_data)
-            .inner_size(680.0, 820.0)
+            .inner_size(w0, h0)
             .min_inner_size(520.0, 640.0)
             .resizable(true)
             .center()
@@ -1583,7 +1594,7 @@ pub fn run() {
                 "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --no-proxy-server",
             )
             .on_navigation(|url| {
-                let ok = is_app_nav(&url);
+                let ok = is_app_nav(url);
                 if !ok {
                     eprintln!("[zsw] 拦截主窗口外导航: {url}");
                 }

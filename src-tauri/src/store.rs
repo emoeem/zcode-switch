@@ -153,6 +153,7 @@ impl StoreLock {
             .read(true)
             .write(true)
             .create(true)
+            .truncate(false)
             .open(&lock_path)
             .map_err(|e| trf("err.store.list_fail", &[("e", &e.to_string())]))?;
         file.lock_exclusive()
@@ -285,6 +286,8 @@ pub struct AppState {
     pub gateway_enabled: bool,
     pub gateway_port: u16,
     pub gateway_key_set: bool,
+    /// 网关进程内是否在运行（P1-09：设置页服务状态展示）
+    pub gateway_running: bool,
     pub captcha_solver_python: Option<String>,
     pub captcha_solver_script: Option<String>,
 }
@@ -1587,9 +1590,7 @@ fn run_switch_probe(
 }
 
 fn probe_config_base(paths: &Paths, target: &Account) -> Option<Value> {
-    if target.config.is_none() {
-        return None;
-    }
+    target.config.as_ref()?;
     if new_gen_provider_config(&paths.data_root) {
         target.config.clone()
     } else {
@@ -2030,7 +2031,7 @@ fn adopt_virtual_device_mid(paths: &Paths, acc: &mut Account) -> Result<(), Stri
     if acc
         .virtual_device_mid
         .as_deref()
-        .map_or(false, |m| !m.trim().is_empty())
+        .is_some_and(|m| !m.trim().is_empty())
     {
         return Ok(());
     }
@@ -2494,6 +2495,7 @@ pub fn get_state(paths: &Paths) -> Result<AppState, String> {
             .gateway_key
             .as_deref()
             .is_some_and(|k| !k.trim().is_empty()),
+        gateway_running: crate::gateway::running_port().is_some(),
         captcha_solver_python: settings.captcha_solver_python.clone(),
         captcha_solver_script: settings.captcha_solver_script.clone(),
     })

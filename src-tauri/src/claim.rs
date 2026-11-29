@@ -1,4 +1,3 @@
-
 use crate::quota;
 use crate::zcrypto;
 use serde::Serialize;
@@ -141,9 +140,7 @@ pub(crate) fn telemetry_user_id(home: &Path, creds: &Value) -> Option<String> {
         .map(|p| p.trim().to_string())
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| "zai".to_string());
-    let raw = creds
-        .get(format!("oauth:{provider}:user_info"))?
-        .as_str()?;
+    let raw = creds.get(format!("oauth:{provider}:user_info"))?.as_str()?;
     let plain = decrypt_credential(raw, &secret)?;
     let info: Value = serde_json::from_str(&plain).ok()?;
     let pick = |k: &str| {
@@ -235,9 +232,11 @@ fn http_err(prefix: &str, e: ureq::Error) -> String {
         let body = resp.into_string().unwrap_or_default();
         let msg = serde_json::from_str::<Value>(&body)
             .ok()
-            .and_then(|v| ["msg", "message", "error"]
-                .iter()
-                .find_map(|k| v.get(k).and_then(|x| x.as_str()).map(String::from)))
+            .and_then(|v| {
+                ["msg", "message", "error"]
+                    .iter()
+                    .find_map(|k| v.get(k).and_then(|x| x.as_str()).map(String::from))
+            })
             .unwrap_or_default();
         return format!("{prefix} HTTP {code}: {msg}");
     }
@@ -326,8 +325,16 @@ pub fn fetch_captcha_config() -> Result<CaptchaConfig, String> {
     if v.get("code").and_then(|c| c.as_i64()).unwrap_or(-1) != 0 {
         return Err(crate::i18n::tr("err.claim.config_unavailable"));
     }
-    let c = v.pointer("/data/configs/captcha").cloned().unwrap_or(Value::Null);
-    let s = |k: &str| c.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
+    let c = v
+        .pointer("/data/configs/captcha")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let s = |k: &str| {
+        c.get(k)
+            .and_then(|x| x.as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
     Ok(CaptchaConfig {
         enabled: c.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false),
         region: s("region"),
@@ -366,9 +373,13 @@ fn parse_plan(p: &Value) -> Option<ClaimPlan> {
                             .unwrap_or(false)
                 })
                 .map(|e| ClaimGrant {
-                    name: str_field(e, "show_name", "showName").unwrap_or("").to_string(),
+                    name: str_field(e, "show_name", "showName")
+                        .unwrap_or("")
+                        .to_string(),
                     units: num_field(e, "grant_units", "grantUnits").unwrap_or(0.0),
-                    period: str_field(e, "period", "period").unwrap_or("one_time").to_string(),
+                    period: str_field(e, "period", "period")
+                        .unwrap_or("one_time")
+                        .to_string(),
                 })
                 .collect()
         })
@@ -386,7 +397,12 @@ fn parse_plan(p: &Value) -> Option<ClaimPlan> {
         })
         .collect();
     Some(ClaimPlan {
-        name: p.get("name").and_then(|s| s.as_str()).unwrap_or("").trim().to_string(),
+        name: p
+            .get("name")
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string(),
         description: p
             .get("description")
             .and_then(|s| s.as_str())
@@ -437,6 +453,9 @@ pub fn failure_message(code: i64, body: &Value) -> String {
     if server_msg.is_empty() {
         base
     } else {
-        crate::i18n::trf("claim.fail.with_server", &[("base", &base), ("server_msg", &server_msg)])
+        crate::i18n::trf(
+            "claim.fail.with_server",
+            &[("base", &base), ("server_msg", &server_msg)],
+        )
     }
 }

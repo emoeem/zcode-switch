@@ -47,19 +47,21 @@ fn blocks_from_user_content(content: Option<&Value>) -> Value {
                         let url = item
                             .get("image_url")
                             .map(|u| {
-                                u.as_str()
-                                    .map(String::from)
-                                    .unwrap_or_else(|| u.get("url").and_then(Value::as_str).unwrap_or("").to_string())
+                                u.as_str().map(String::from).unwrap_or_else(|| {
+                                    u.get("url")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .to_string()
+                                })
                             })
                             .unwrap_or_default();
                         // 官方 anthropic wire 只认 base64 data:；http(s) 图片本地网关不下载
-                        if let Some(b64) = url.strip_prefix("data:").and_then(|rest| rest.split_once(',')) {
+                        if let Some(b64) = url
+                            .strip_prefix("data:")
+                            .and_then(|rest| rest.split_once(','))
+                        {
                             let (meta, data) = b64;
-                            let media = meta
-                                .split(';')
-                                .next()
-                                .unwrap_or("image/png")
-                                .to_string();
+                            let media = meta.split(';').next().unwrap_or("image/png").to_string();
                             out.push(json!({ "type": "image", "source": { "type": "base64", "media_type": media, "data": data } }));
                         }
                     }
@@ -134,7 +136,11 @@ pub fn request_to_anthropic(payload: &Value) -> Result<Value, String> {
                 if !text.is_empty() {
                     blocks.push(json!({ "type": "text", "text": text }));
                 }
-                for tc in obj.get("tool_calls").and_then(Value::as_array).unwrap_or(&vec![]) {
+                for tc in obj
+                    .get("tool_calls")
+                    .and_then(Value::as_array)
+                    .unwrap_or(&vec![])
+                {
                     let fn_obj = tc.get("function").and_then(Value::as_object);
                     let Some(fn_obj) = fn_obj else { continue };
                     let args = match fn_obj.get("arguments") {
@@ -157,7 +163,8 @@ pub fn request_to_anthropic(payload: &Value) -> Result<Value, String> {
             }
             // user 及未知角色一律按 user 处理
             _ => {
-                out_msgs.push(json!({ "role": "user", "content": blocks_from_user_content(content) }));
+                out_msgs
+                    .push(json!({ "role": "user", "content": blocks_from_user_content(content) }));
             }
         }
     }
@@ -166,7 +173,8 @@ pub fn request_to_anthropic(payload: &Value) -> Result<Value, String> {
     if let Some(fmt) = payload.get("response_format").and_then(Value::as_object) {
         match fmt.get("type").and_then(Value::as_str) {
             Some("json_object") => {
-                system_parts.push("Respond with a single valid JSON object and nothing else.".into());
+                system_parts
+                    .push("Respond with a single valid JSON object and nothing else.".into());
             }
             Some("json_schema") => {
                 let schema = fmt.get("json_schema").and_then(|js| js.get("schema"));
@@ -217,8 +225,13 @@ pub fn request_to_anthropic(payload: &Value) -> Result<Value, String> {
                 .and_then(Value::as_str)
                 .map(String::from)
         });
-    if let Some(e) = effort.filter(|e| ["low", "medium", "high", "max"].contains(&e.to_lowercase().as_str())) {
-        body.insert("output_config".into(), json!({ "effort": e.to_lowercase() }));
+    if let Some(e) =
+        effort.filter(|e| ["low", "medium", "high", "max"].contains(&e.to_lowercase().as_str()))
+    {
+        body.insert(
+            "output_config".into(),
+            json!({ "effort": e.to_lowercase() }),
+        );
     }
     if let Some(t) = payload.get("temperature").and_then(Value::as_f64) {
         body.insert("temperature".into(), Value::from(t));
@@ -233,7 +246,12 @@ pub fn request_to_anthropic(payload: &Value) -> Result<Value, String> {
         Some(Value::Array(arr)) if !arr.is_empty() => {
             body.insert(
                 "stop_sequences".into(),
-                Value::Array(arr.iter().filter_map(Value::as_str).map(|s| Value::String(s.into())).collect()),
+                Value::Array(
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(|s| Value::String(s.into()))
+                        .collect(),
+                ),
             );
         }
         _ => {}
@@ -267,8 +285,15 @@ pub fn request_to_anthropic(payload: &Value) -> Result<Value, String> {
             body.insert("tool_choice".into(), json!({ "type": "any" }));
         }
         Some(Value::Object(c)) if c.get("type").and_then(Value::as_str) == Some("function") => {
-            if let Some(name) = c.get("function").and_then(|f| f.get("name")).and_then(Value::as_str) {
-                body.insert("tool_choice".into(), json!({ "type": "tool", "name": name }));
+            if let Some(name) = c
+                .get("function")
+                .and_then(|f| f.get("name"))
+                .and_then(Value::as_str)
+            {
+                body.insert(
+                    "tool_choice".into(),
+                    json!({ "type": "tool", "name": name }),
+                );
             }
         }
         _ => {}
@@ -280,7 +305,11 @@ pub fn request_to_anthropic(payload: &Value) -> Result<Value, String> {
 pub fn response_to_openai(data: &Value, model: &str) -> Value {
     let mut text_parts: Vec<String> = vec![];
     let mut tool_calls: Vec<Value> = vec![];
-    for block in data.get("content").and_then(Value::as_array).unwrap_or(&vec![]) {
+    for block in data
+        .get("content")
+        .and_then(Value::as_array)
+        .unwrap_or(&vec![])
+    {
         match block.get("type").and_then(Value::as_str) {
             Some("text") => {
                 if let Some(t) = block.get("text").and_then(Value::as_str) {
@@ -301,8 +330,14 @@ pub fn response_to_openai(data: &Value, model: &str) -> Value {
         }
     }
     let usage = data.get("usage").cloned().unwrap_or(Value::Null);
-    let in_tok = usage.get("input_tokens").and_then(Value::as_i64).unwrap_or(0);
-    let out_tok = usage.get("output_tokens").and_then(Value::as_i64).unwrap_or(0);
+    let in_tok = usage
+        .get("input_tokens")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let out_tok = usage
+        .get("output_tokens")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
     let mut message = Map::new();
     message.insert("role".into(), Value::String("assistant".into()));
     message.insert(
@@ -411,7 +446,11 @@ impl StreamConverter {
                 if let Some(id) = msg.get("id").and_then(Value::as_str) {
                     self.chunk_id = id.to_string();
                 }
-                if let Some(p) = msg.get("usage").and_then(|u| u.get("input_tokens")).and_then(Value::as_i64) {
+                if let Some(p) = msg
+                    .get("usage")
+                    .and_then(|u| u.get("input_tokens"))
+                    .and_then(Value::as_i64)
+                {
                     self.usage_prompt = Some(p);
                 }
                 Ok(vec![])
@@ -462,9 +501,14 @@ impl StreamConverter {
             }
             "message_delta" => {
                 let delta = evt.get("delta").cloned().unwrap_or(Value::Null);
-                let finish = stop_reason_to_finish(delta.get("stop_reason").and_then(Value::as_str));
+                let finish =
+                    stop_reason_to_finish(delta.get("stop_reason").and_then(Value::as_str));
                 self.finish_reason = Some(finish.to_string());
-                if let Some(out) = evt.get("usage").and_then(|u| u.get("output_tokens")).and_then(Value::as_i64) {
+                if let Some(out) = evt
+                    .get("usage")
+                    .and_then(|u| u.get("output_tokens"))
+                    .and_then(Value::as_i64)
+                {
                     self.usage_completion = Some(out);
                 }
                 let chunk = self.chunk_event(json!({}), Some(finish));
@@ -598,7 +642,10 @@ mod tests {
     #[test]
     fn stream_converter_error_event() {
         let mut conv = StreamConverter::new("m");
-        let err = conv.feed("m", &json!({ "type": "error", "error": { "type": "api_error", "message": "boom" } }));
+        let err = conv.feed(
+            "m",
+            &json!({ "type": "error", "error": { "type": "api_error", "message": "boom" } }),
+        );
         assert_eq!(err.unwrap_err(), "boom");
     }
 }

@@ -75,7 +75,14 @@ const DROP_HEADERS: &[&str] = &[
     "x-os-version",
 ];
 const DROP_PREFIXES: &[&str] = &[
-    "x-zcode", "x-stainless", "x-forwarded", "forwarded", "x-real-ip", "via", "cf-", "cdn-loop",
+    "x-zcode",
+    "x-stainless",
+    "x-forwarded",
+    "forwarded",
+    "x-real-ip",
+    "via",
+    "cf-",
+    "cdn-loop",
 ];
 
 pub fn is_dropped_header(name: &str) -> bool {
@@ -149,13 +156,18 @@ fn normalize_user_system(system: Option<&Value>) -> Vec<Value> {
         }
         return vec![];
     }
-    let Some(arr) = sys.as_array() else { return vec![] };
+    let Some(arr) = sys.as_array() else {
+        return vec![];
+    };
     arr.iter()
         .filter_map(|item| {
             if let Some(s) = item.as_str() {
                 (!s.trim().is_empty()).then(|| json!({ "type": "text", "text": s }))
             } else if item.get("type").and_then(Value::as_str) == Some("text")
-                && item.get("text").and_then(Value::as_str).is_some_and(|t| !t.trim().is_empty())
+                && item
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| !t.trim().is_empty())
             {
                 Some(json!({ "type": "text", "text": item["text"] }))
             } else {
@@ -173,21 +185,34 @@ fn environment_text(prompt: &Value) -> String {
     let (plat, arch) = plat_arch.split_once('-').unwrap_or(("linux", "x64"));
     let osv = crate::quota::os_version().unwrap_or_else(|| "6.x".into());
     [
-        e.get("heading").and_then(Value::as_str).unwrap_or("# Environment").to_string(),
-        e.get("invokedLine").and_then(Value::as_str).unwrap_or("You have been invoked in the following environment: ").to_string(),
+        e.get("heading")
+            .and_then(Value::as_str)
+            .unwrap_or("# Environment")
+            .to_string(),
+        e.get("invokedLine")
+            .and_then(Value::as_str)
+            .unwrap_or("You have been invoked in the following environment: ")
+            .to_string(),
         format!(
             " - {}: {}",
-            e.get("platformLabel").and_then(Value::as_str).unwrap_or("Platform"),
+            e.get("platformLabel")
+                .and_then(Value::as_str)
+                .unwrap_or("Platform"),
             plat
         ),
         format!(
             " - {}: {} {} {}",
-            e.get("osVersionLabel").and_then(Value::as_str).unwrap_or("OS Version"),
+            e.get("osVersionLabel")
+                .and_then(Value::as_str)
+                .unwrap_or("OS Version"),
             plat,
             osv,
             arch
         ),
-        e.get("untrustedNote").and_then(Value::as_str).unwrap_or("").to_string(),
+        e.get("untrustedNote")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
     ]
     .join("\n")
 }
@@ -196,13 +221,21 @@ fn environment_text(prompt: &Value) -> String {
 /// 幂等：首块已是 cliPrefix 则跳过。
 pub fn apply_start_plan_system(body: &mut Value) -> bool {
     let Some(p) = prompt() else { return false };
-    let Some(cli_prefix) = p.get("cliPrefix").and_then(Value::as_str) else { return false };
-    let Some(stable) = p.get("stableSections").and_then(Value::as_array) else { return false };
+    let Some(cli_prefix) = p.get("cliPrefix").and_then(Value::as_str) else {
+        return false;
+    };
+    let Some(stable) = p.get("stableSections").and_then(Value::as_array) else {
+        return false;
+    };
     if stable.len() < 2 {
         return false;
     }
     // 幂等
-    if let Some(first) = body.get("system").and_then(Value::as_array).and_then(|a| a.first()) {
+    if let Some(first) = body
+        .get("system")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+    {
         if first.get("text").and_then(Value::as_str) == Some(cli_prefix) {
             return false;
         }
@@ -218,10 +251,22 @@ pub fn apply_start_plan_system(body: &mut Value) -> bool {
     let has_skill = body
         .get("tools")
         .and_then(Value::as_array)
-        .is_some_and(|ts| ts.iter().any(|t| t.get("name").and_then(Value::as_str) == Some("Skill")));
-    let model = body.get("model").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        .is_some_and(|ts| {
+            ts.iter()
+                .any(|t| t.get("name").and_then(Value::as_str) == Some("Skill"))
+        });
+    let model = body
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
 
-    let mut dynamic: Vec<String> = vec![p.get("dynamicBehavior").and_then(Value::as_str).unwrap_or("").to_string()];
+    let mut dynamic: Vec<String> = vec![p
+        .get("dynamicBehavior")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()];
     if has_skill {
         if let Some(sg) = p.get("sessionGuidance").and_then(Value::as_str) {
             dynamic.push(sg.to_string());
@@ -231,18 +276,31 @@ pub fn apply_start_plan_system(body: &mut Value) -> bool {
     if !model.is_empty() {
         let powered = p.get("poweredBy").and_then(Value::as_str).unwrap_or("");
         if !powered.is_empty() {
-            dynamic.push(powered.replace("{provider}", "zai-api").replace("{model}", &model));
+            dynamic.push(
+                powered
+                    .replace("{provider}", "zai-api")
+                    .replace("{model}", &model),
+            );
         }
     }
-    dynamic.push(p.get("contextManagement").and_then(Value::as_str).unwrap_or("").to_string());
+    dynamic.push(
+        p.get("contextManagement")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+    );
     dynamic.extend(own);
 
-    let cached = |text: String| {
-        json!({ "type": "text", "text": text, "cache_control": { "type": "ephemeral" } })
-    };
+    let cached = |text: String| json!({ "type": "text", "text": text, "cache_control": { "type": "ephemeral" } });
     body["system"] = json!([
         cached(cli_prefix.to_string()),
-        cached(stable.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n\n")),
+        cached(
+            stable
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        ),
         cached(format!("\n\n{}", dynamic.join("\n\n"))),
     ]);
     true
@@ -251,7 +309,9 @@ pub fn apply_start_plan_system(body: &mut Value) -> bool {
 /// 官方缓存标记：清客户端全部 cache_control（非 system block + tools），只给
 /// 最后一条非 system 消息的最后一个 block 打 ephemeral。
 pub fn apply_cache_control(body: &mut Value) {
-    let Some(msgs) = body.get_mut("messages").and_then(Value::as_array_mut) else { return };
+    let Some(msgs) = body.get_mut("messages").and_then(Value::as_array_mut) else {
+        return;
+    };
     let mut last_idx: Option<usize> = None;
     for (i, msg) in msgs.iter_mut().enumerate() {
         if msg.get("role").and_then(Value::as_str) == Some("system") {
@@ -311,7 +371,7 @@ pub fn apply_current_date_turn(body: &mut Value) {
     let date_turn = json!({ "role": "user", "content": [{ "type": "text", "text": date_text }] });
     if let Some(msgs) = body.get_mut("messages").and_then(Value::as_array_mut) {
         let mut new_msgs = vec![date_turn];
-        new_msgs.extend(msgs.drain(..));
+        new_msgs.append(msgs);
         *msgs = new_msgs;
     }
 }
@@ -362,19 +422,17 @@ pub fn conversation_session_id(body: &Value, account_id: &str) -> Option<String>
     let mut hasher = Sha256::new();
     hasher.update(text.as_bytes());
     let digest = hex_short(&hasher.finalize(), 16);
-    Some(uuid::Uuid::new_v5(
-        &uuid::Uuid::NAMESPACE_URL,
-        format!("zcode-switch:{account_id}:{digest}").as_bytes(),
-    ).to_string())
+    Some(
+        uuid::Uuid::new_v5(
+            &uuid::Uuid::NAMESPACE_URL,
+            format!("zcode-switch:{account_id}:{digest}").as_bytes(),
+        )
+        .to_string(),
+    )
 }
 
 fn hex_short(bytes: &[u8], hex_len: usize) -> String {
-    bytes
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>()
-        [..hex_len]
-        .to_string()
+    bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()[..hex_len].to_string()
 }
 
 /// 提取会话首条非日期注入的用户文本
@@ -425,10 +483,13 @@ pub fn conversation_query_id(body: &Value, session_id: Option<&str>) -> Option<S
     if turns == 0 {
         return None;
     }
-    Some(uuid::Uuid::new_v5(
-        &uuid::Uuid::NAMESPACE_URL,
-        format!("zcode-query\0{}\0{turns}", session_id.unwrap_or("")).as_bytes(),
-    ).to_string())
+    Some(
+        uuid::Uuid::new_v5(
+            &uuid::Uuid::NAMESPACE_URL,
+            format!("zcode-query\0{}\0{turns}", session_id.unwrap_or("")).as_bytes(),
+        )
+        .to_string(),
+    )
 }
 
 fn message_reads_as_query(msg: &Value) -> bool {
@@ -442,7 +503,8 @@ fn message_reads_as_query(msg: &Value) -> bool {
                     Some("tool_result") => continue,
                     Some("text") => {
                         let t = block.get("text").and_then(Value::as_str).unwrap_or("");
-                        if !t.trim().is_empty() && !is_date_turn_text(&Value::String(t.to_string())) {
+                        if !t.trim().is_empty() && !is_date_turn_text(&Value::String(t.to_string()))
+                        {
                             return true;
                         }
                     }
@@ -501,7 +563,8 @@ mod tests {
 
     #[test]
     fn system_blocks_strict_three() {
-        let mut body = json!({ "model": "GLM-5.3", "messages": [{ "role": "user", "content": "hi" }] });
+        let mut body =
+            json!({ "model": "GLM-5.3", "messages": [{ "role": "user", "content": "hi" }] });
         assert!(apply_start_plan_system(&mut body));
         let sys = body["system"].as_array().unwrap();
         assert_eq!(sys.len(), 3, "严格三块");
@@ -558,7 +621,10 @@ mod tests {
     #[test]
     fn attribution_blob_compact_shape() {
         let blob = attribution_user_id(Some("66d70bbf-1234"), Some("sess-1"));
-        assert_eq!(blob, r#"{"device_id":"66d70bbf-1234","account_uuid":"","session_id":"sess-1"}"#);
+        assert_eq!(
+            blob,
+            r#"{"device_id":"66d70bbf-1234","account_uuid":"","session_id":"sess-1"}"#
+        );
     }
 
     #[test]
@@ -608,12 +674,22 @@ mod tests {
         normalize_body(&mut body);
         assert_eq!(body["model"], "GLM-5.3");
         assert_eq!(body["max_tokens"], MAX_TOKENS_LIMIT);
-        assert!(body["messages"][0]["content"].is_array(), "字符串 content 转 block");
+        assert!(
+            body["messages"][0]["content"].is_array(),
+            "字符串 content 转 block"
+        );
     }
 
     #[test]
     fn dropped_headers_cover_client_identity() {
-        for h in ["x-device-mid", "X-Session-Id", "X-Stainless-Retry", "cf-connecting-ip", "Authorization", "anthropic-beta"] {
+        for h in [
+            "x-device-mid",
+            "X-Session-Id",
+            "X-Stainless-Retry",
+            "cf-connecting-ip",
+            "Authorization",
+            "anthropic-beta",
+        ] {
             assert!(is_dropped_header(h), "{h} 应被剔除");
         }
         assert!(!is_dropped_header("x-custom-business"));

@@ -1,4 +1,3 @@
-
 use std::sync::RwLock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -419,5 +418,5 @@ pub fn code_of(err: &str) -> Option<&str> {
     (!code.is_empty()
         && !code.contains(' ')
         && code.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
-        .then_some(code)
+    .then_some(code)
 }

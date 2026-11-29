@@ -37,6 +37,10 @@ const ICONS = {
   check: P("M3 8.6l3.3 3.2L13 4.6"),
   alert: P("M8 2.2 14.8 13.8H1.2z") + P("M8 6.4v3.2") + P("M8 11.6v.2"),
 
+  copy: `<rect x="5.5" y="5.5" width="8" height="8"/>` + P("M10.5 5.5V3.2a1 1 0 0 0-1-1H3.2a1 1 0 0 0-1 1v6.3a1 1 0 0 0 1 1h2.3"),
+
+  chev: P("M4 6.5 8 10.5 12 6.5"),
+
   empty: P("M3 3h10") + P("M3 13h10") + `<path d="M8 6.2v3.6M6.2 8h3.6" stroke-dasharray="2 1.6"/>`,
 };
 

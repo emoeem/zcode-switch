@@ -70,7 +70,10 @@ impl Affinity {
             let key = format!("{provider}:hdr:{}", id.trim());
             let pinned = self.get(&key, now);
             let continuation = has_assistant_history(body) || pinned.is_some();
-            return ContextInfo { key, is_continuation: continuation };
+            return ContextInfo {
+                key,
+                is_continuation: continuation,
+            };
         }
         // 2) body metadata.session_id / 根级 session_id
         let meta_sid = body
@@ -82,7 +85,10 @@ impl Affinity {
             let key = format!("{provider}:meta:{}", id.trim());
             let pinned = self.get(&key, now);
             let continuation = has_assistant_history(body) || pinned.is_some();
-            return ContextInfo { key, is_continuation: continuation };
+            return ContextInfo {
+                key,
+                is_continuation: continuation,
+            };
         }
         // 3) 首条 user 文本指纹 + IP：必须有 assistant 历史轮才视为延续
         let digest = super::transform::extract_first_user_text(body)
@@ -93,18 +99,22 @@ impl Affinity {
                 h.finalize()
                     .iter()
                     .map(|b| format!("{b:02x}"))
-                    .collect::<String>()
-                    [..32]
+                    .collect::<String>()[..32]
                     .to_string()
             })
             .unwrap_or_default();
         let key = format!("{provider}:conv:{}:{}", client_ip, digest);
         let continuation = has_assistant_history(body);
-        ContextInfo { key, is_continuation: continuation }
+        ContextInfo {
+            key,
+            is_continuation: continuation,
+        }
     }
 
     fn get(&self, key: &str, now: i64) -> Option<String> {
-        let Ok(mut g) = self.cache.lock() else { return None };
+        let Ok(mut g) = self.cache.lock() else {
+            return None;
+        };
         g.retain(|_, (_, exp)| *exp > now);
         g.get_mut(key).map(|(id, exp)| {
             let id = id.clone();
@@ -135,11 +145,18 @@ impl Affinity {
                 g.remove(&k);
             }
         }
-        g.insert(ctx.key.clone(), (account_id.to_string(), now + self.ttl_secs as i64));
+        g.insert(
+            ctx.key.clone(),
+            (account_id.to_string(), now + self.ttl_secs as i64),
+        );
     }
 
     pub fn len(&self) -> usize {
         self.cache.lock().map(|g| g.len()).unwrap_or(0)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }
 
@@ -160,7 +177,8 @@ fn has_assistant_history(body: &serde_json::Value) -> bool {
     body.get("messages")
         .and_then(serde_json::Value::as_array)
         .is_some_and(|msgs| {
-            msgs.iter().any(|m| m.get("role").and_then(serde_json::Value::as_str) == Some("assistant"))
+            msgs.iter()
+                .any(|m| m.get("role").and_then(serde_json::Value::as_str) == Some("assistant"))
         })
 }
 
@@ -170,7 +188,10 @@ mod tests {
     use serde_json::json;
 
     fn hdrs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     #[test]

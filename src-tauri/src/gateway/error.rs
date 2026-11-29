@@ -170,7 +170,9 @@ pub fn classify(status: u16, body: Option<&Value>, headers: &[(String, String)])
             let ra = hdr("retry-after")
                 .and_then(|v| v.trim().parse::<u64>().ok())
                 .filter(|s| *s > 0);
-            Verdict::Rate429 { retry_after: ra.map(|s| s.min(RETRY_429_WAIT_MAX)) }
+            Verdict::Rate429 {
+                retry_after: ra.map(|s| s.min(RETRY_429_WAIT_MAX)),
+            }
         }
         500..=599 => Verdict::ServerErr { status },
         400..=499 => Verdict::ClientError { status },
@@ -199,11 +201,38 @@ mod tests {
     #[test]
     fn parses_business_codes_precisely() {
         // 精确码：200 body 承载业务错误
-        assert_eq!(classify(200, Some(&json!({"code": 3009, "msg": "model concurrency limit exceeded"})), &no_headers()), Verdict::Concurrency);
-        assert_eq!(classify(200, Some(&json!({"code": 1005, "msg": "exceed quota limit"})), &no_headers()), Verdict::Exhausted);
-        assert_eq!(classify(200, Some(&json!({"code": 1302})), &no_headers()), Verdict::RateLimited);
-        assert_eq!(classify(405, Some(&json!({"code": 3012, "msg": "This client is not supported."})), &no_headers()), Verdict::Risk);
-        assert_eq!(classify(400, Some(&json!({"code": 3007})), &no_headers()), Verdict::Captcha);
+        assert_eq!(
+            classify(
+                200,
+                Some(&json!({"code": 3009, "msg": "model concurrency limit exceeded"})),
+                &no_headers()
+            ),
+            Verdict::Concurrency
+        );
+        assert_eq!(
+            classify(
+                200,
+                Some(&json!({"code": 1005, "msg": "exceed quota limit"})),
+                &no_headers()
+            ),
+            Verdict::Exhausted
+        );
+        assert_eq!(
+            classify(200, Some(&json!({"code": 1302})), &no_headers()),
+            Verdict::RateLimited
+        );
+        assert_eq!(
+            classify(
+                405,
+                Some(&json!({"code": 3012, "msg": "This client is not supported."})),
+                &no_headers()
+            ),
+            Verdict::Risk
+        );
+        assert_eq!(
+            classify(400, Some(&json!({"code": 3007})), &no_headers()),
+            Verdict::Captcha
+        );
     }
 
     #[test]
@@ -218,13 +247,27 @@ mod tests {
     #[test]
     fn edge_block_vs_risk_on_405() {
         let edge = json!({"detail": "Your network's address was blocked by the edge."});
-        assert_eq!(classify(405, Some(&edge), &no_headers()), Verdict::EdgeBlock);
-        assert_eq!(classify(405, Some(&json!({"detail": "method not allowed"})), &no_headers()), Verdict::Risk);
+        assert_eq!(
+            classify(405, Some(&edge), &no_headers()),
+            Verdict::EdgeBlock
+        );
+        assert_eq!(
+            classify(
+                405,
+                Some(&json!({"detail": "method not allowed"})),
+                &no_headers()
+            ),
+            Verdict::Risk
+        );
     }
 
     #[test]
     fn retry_after_parsed_and_capped() {
-        let v = classify(429, Some(&json!({"msg": "slow down"})), &[("Retry-After".into(), "999".into())]);
+        let v = classify(
+            429,
+            Some(&json!({"msg": "slow down"})),
+            &[("Retry-After".into(), "999".into())],
+        );
         match v {
             Verdict::Rate429 { retry_after } => assert_eq!(retry_after, Some(RETRY_429_WAIT_MAX)),
             other => panic!("{other:?}"),
@@ -238,7 +281,10 @@ mod tests {
     #[test]
     fn captcha_by_header_or_403_text() {
         let h = vec![("X-Aliyun-Captcha-Verify-Param".into(), "x".into())];
-        assert_eq!(classify(200, Some(&json!({"code": 0})), &h), Verdict::Captcha);
+        assert_eq!(
+            classify(200, Some(&json!({"code": 0})), &h),
+            Verdict::Captcha
+        );
         let f403 = json!({"detail": "captcha required"});
         assert_eq!(classify(403, Some(&f403), &no_headers()), Verdict::Captcha);
     }
